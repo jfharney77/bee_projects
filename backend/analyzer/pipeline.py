@@ -64,6 +64,8 @@ def analyze(img: np.ndarray) -> dict:
     labels = result.pop("labels")
     result.pop("scale")
     crowd_px = result.pop("crowd_area_px")
+    cover_image = result.pop("bee_cover_of_image")
+    cover_comb = result.pop("bee_cover_of_comb")
 
     # Bees packed too tightly to separate: estimate from the area they cover.
     clustered = 0
@@ -82,6 +84,10 @@ def analyze(img: np.ndarray) -> dict:
             "drones": sum(d.label == "Drone" for d in bees),
             "clustered_estimate": clustered,
             "total_estimate": len(bees) + clustered,
+            # Area under bee outlines and bee clusters, as a share of the whole photo
+            # and of the comb found in it.
+            "coverage_of_image": cover_image,
+            "coverage_of_comb": cover_comb,
         },
         "queen": {
             "present": queen is not None,

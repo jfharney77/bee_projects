@@ -103,6 +103,11 @@ function render(result) {
   row(dl, "Counted one by one", num(b.detected));
   if (b.drones) row(dl, "Of those, drones", num(b.drones));
   if (b.clustered_estimate) row(dl, "Estimated in tight clusters", num(b.clustered_estimate));
+  $("cover").textContent = pct(b.coverage_of_image);
+  const cover = $("cover-detail");
+  cover.replaceChildren();
+  row(cover, "Of the whole photo", pct(b.coverage_of_image));
+  row(cover, "Of the comb in it", result.comb.comb_share_of_image > 0 ? pct(b.coverage_of_comb) : "–");
 
   const q = result.queen;
   $("queen-state").textContent = q.present ? "Found" : "Not found";
@@ -144,7 +149,7 @@ function render(result) {
     body.append(tr);
   }
   $("comb-note").textContent = hasComb
-    ? `About ${num(c.visible_cells)} cells visible. Bees hide ${pct(c.comb_hidden_by_bees)} of the comb.`
+    ? `About ${num(c.visible_cells)} cells visible.`
     : "No open comb could be made out in this photo.";
 
   $("overlay").src = result.overlay;

@@ -3,12 +3,17 @@
 This is a rule-based estimate, not a trained model. Each small patch of comb
 that is not hidden by a bee is put into one class:
 
-    capped honey   pale, smooth wax cappings
-    capped brood   tan/brown, smooth cappings
+    capped honey   pale cappings in an unbroken sheet
+    capped brood   tan cappings, or pale cappings dotted with open cells
     open brood     pearly white larvae in open cells
-    nectar         open cells with wet highlights (uncured honey)
-    pollen         open cells packed with saturated yellow/orange/red
-    empty          dark open cells with nothing visible
+    nectar         dark open cells with wet highlights (uncured honey)
+    pollen         cells packed with bright, warm-coloured stores: a regular,
+                   high-contrast pattern without the dark holes of empty cells
+    empty          open cells with nothing visible, dark or pale
+
+Colour alone cannot separate brood cappings from honey cappings (both run from
+cream to tan), so the brood rule leans on the scattered open cells of a brood
+nest. A solid, pale patch of brood with no open cells will still read as honey.
 
 It also marks areas that look like a solid mass of bees, where the detector
 cannot separate individuals, so the bee count can be corrected upward.
@@ -20,6 +25,7 @@ import numpy as np
 
 CLASSES = ["capped_honey", "capped_brood", "open_brood", "nectar", "pollen", "empty"]
 BACKGROUND, BEES = 255, 254  # label-map values that are not comb classes
+HONEY_MAX_HOLES = 0.035       # share of open cells above which pale cappings are brood
 
 
 def _odd(v: float) -> int:
@@ -30,6 +36,19 @@ def _odd(v: float) -> int:
 def _frac(mask: np.ndarray, k: int) -> np.ndarray:
     """Share of pixels set in a k x k window around each pixel."""
     return cv2.blur(mask.astype(np.float32), (k, k))
+
+
+def _lattice(texture: np.ndarray, c: float, win: int) -> np.ndarray:
+    """Strongest local self-similarity of `texture` when shifted by about one cell width."""
+    h, w = texture.shape
+    energy = cv2.blur(texture * texture, (win, win)) + 1e-3
+    best = np.full((h, w), -1, np.float32)
+    for lag in (0.87 * c, c, 1.15 * c):
+        for angle in np.radians(np.arange(0, 180, 15)):
+            shift = np.float32([[1, 0, lag * np.cos(angle)], [0, 1, lag * np.sin(angle)]])
+            moved = cv2.warpAffine(texture, shift, (w, h), borderMode=cv2.BORDER_REFLECT)
+            best = np.maximum(best, cv2.blur(texture * moved, (win, win)) / energy)
+    return best
 
 
 def estimate_cell_size(img: np.ndarray, bee_sizes: list[float]) -> float:
@@ -48,7 +67,8 @@ def estimate_cell_size(img: np.ndarray, bee_sizes: list[float]) -> float:
     return max(img.shape[:2]) / 40
 
 
-def analyze(img: np.ndarray, bee_boxes: list[tuple[float, float, float, float]]) -> dict:
+def analyze(img: np.ndarray, bee_boxes: list[tuple[float, float, float, float]],
+            debug: dict | None = None) -> dict:
     h, w = img.shape[:2]
     sizes = [float(np.sqrt((x2 - x1) * (y2 - y1))) for x1, y1, x2, y2 in bee_boxes]
     cell = estimate_cell_size(img, sizes)
@@ -117,6 +137,7 @@ def analyze(img: np.ndarray, bee_boxes: list[tuple[float, float, float, float]])
 
     # --- classify the comb that can be seen -------------------------------
     visible = comb & (bee_mask == 0) & ~crowd
+    seen = (bee_mask == 0).astype(np.float32)
     white = (sat < 70) & (val > 170)                       # larvae, wet glints
     glint = (val > 225) & (sat < 90)
     vivid = (sat > 150) & (val > 110) & (hue >= 3) & (hue <= 28) & (B > 165)
@@ -128,22 +149,58 @@ def analyze(img: np.ndarray, bee_boxes: list[tuple[float, float, float, float]])
     lit_frac = np.maximum(cv2.blur(lit, (win, win)), 1e-3)
     L_lit = cv2.blur(L.astype(np.float32) * lit, (win, win)) / lit_frac
     S_lit = cv2.blur(sat.astype(np.float32) * lit, (win, win)) / lit_frac
+    A_lit = cv2.blur(A.astype(np.float32) * lit, (win, win)) / lit_frac
+
+    # Texture at the scale of one cell.
+    # contrast: how strongly brightness swings from cell to cell, relative to the mean.
+    # polarity: positive where thin bright walls surround darker cell interiors (open
+    #           cells), negative where bright domes are separated by thin dark seams.
+    # lattice:  how regularly the pattern repeats one cell width away.
+    win3 = _odd(3 * c)
+    hp = gray - cv2.GaussianBlur(gray, (0, 0), c)
+    m2 = cv2.blur(hp * hp, (win3, win3))
+    contrast = np.sqrt(m2) / (cv2.blur(gray, (win3, win3)) + 1)
+    polarity = cv2.blur(hp ** 3, (win3, win3)) / (m2 ** 1.5 + 1e-3)
+    fine = cv2.GaussianBlur(gray, (0, 0), 0.18 * c) - cv2.GaussianBlur(gray, (0, 0), 0.6 * c)
+    lattice = _lattice(fine * lit * seen, c, _odd(4 * c))
+
+    # Brood nests have scattered open cells (emerged or skipped); honey is capped solid.
+    # Count dark holes over a wide neighbourhood, ignoring what bees hide.
+    wide = _odd(12 * c)
+    holes = cv2.blur(dark.astype(np.float32) * seen, (wide, wide)) / np.maximum(cv2.blur(seen, (wide, wide)), 1e-3)
 
     labels = np.full((sh, sw), BACKGROUND, np.uint8)
     labels[crowd] = BEES
-    open_cells = dark_frac > 0.22
-    capped = ~open_cells
+    open_dark = dark_frac > 0.22
+    # Open cells in pale new comb have light floors, so they are found by their pattern.
+    open_light = ~open_dark & (polarity > -0.1) & (lattice > 0.4)
+    # Stored pollen: bright, warm-coloured cell contents sunk between visible walls give
+    # a very regular, high-contrast pattern without the dark holes of empty cells.
+    packed = (dark_frac < 0.25) & (contrast > 0.33) & (lattice > 0.33) & (A_lit >= 138)
+    # Decide patch by patch: a pollen store fills an area, single odd cells do not.
+    packed = (_frac(packed, _odd(5 * c)) > 0.45) & (dark_frac < 0.3)
+    capped = ~open_dark & ~open_light & ~packed
+    # Honey cappings are pale and unbroken. Tan cappings, and pale cappings in a patch
+    # dotted with open cells, are brood.
     pale = (L_lit > 168) | ((L_lit > 150) & (S_lit < 95))
     cls = np.full((sh, sw), CLASSES.index("empty"), np.uint8)
-    cls[capped & pale] = CLASSES.index("capped_honey")
-    cls[capped & ~pale] = CLASSES.index("capped_brood")
-    cls[open_cells & (glint_frac > 0.012)] = CLASSES.index("nectar")
+    cls[capped] = CLASSES.index("capped_brood")
+    cls[capped & pale & (holes < HONEY_MAX_HOLES)] = CLASSES.index("capped_honey")
+    cls[open_dark & (glint_frac > 0.012)] = CLASSES.index("nectar")
     # Larvae sit in open cells away from bees (wings between bees are also white).
     cls[(white_frac > 0.2) & (dark_frac > 0.1) & (bee_frac < 0.15)] = CLASSES.index("open_brood")
-    cls[(vivid_frac > 0.55) & (dark_frac > 0.05)] = CLASSES.index("pollen")
+    cls[packed | ((vivid_frac > 0.55) & (dark_frac > 0.05))] = CLASSES.index("pollen")
     # Smooth so that single cells do not flicker between classes.
     cls = cv2.medianBlur(cls, _odd(1.5 * c))
     labels[visible] = cls[visible]
+    if debug is not None:
+        debug.update(scale=scale, contrast=contrast, polarity=polarity, lattice=lattice, holes=holes,
+                     L_lit=L_lit, S_lit=S_lit, A_lit=A_lit, dark_frac=dark_frac, bee_mask=bee_mask, cls=cls)
+
+    # Area under bees: their outlines, with the slivers between touching bees closed
+    # up, plus any packed clusters.
+    k_gap = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd(c), _odd(c)))
+    cover = (cv2.morphologyEx(bee_mask, cv2.MORPH_CLOSE, k_gap) > 0) | crowd
 
     px_per_cell = 0.866 * c * c  # area of a hexagon with flat-to-flat width c
     comb_px = int(comb.sum())
@@ -163,6 +220,8 @@ def analyze(img: np.ndarray, bee_boxes: list[tuple[float, float, float, float]])
         "visible_cells": int(round(visible_px / px_per_cell)),
         "resources": resources,
         "crowd_area_px": float(crowd.sum() / (scale * scale)),
+        "bee_cover_of_image": round(float(cover.mean()), 4),
+        "bee_cover_of_comb": round(float((cover & comb).sum() / comb_px), 4) if comb_px else 0.0,
         "labels": labels,
         "scale": scale,
     }

@@ -68,3 +68,27 @@ def test_samples_listed_with_credit():
     assert all(s["license"] and s["source"].startswith("https://commons.wikimedia.org/") for s in samples)
     assert client.get("/api/samples/nope/analysis").status_code == 404
     assert client.get("/api/samples/queen-43a/thumb").headers["content-type"] == "image/jpeg"
+
+
+def test_bee_coverage():
+    crowded = analyze("queen-carnica")["bees"]   # bees fill most of the photo
+    sparse = analyze("brood-old-comb")["bees"]   # bare comb
+    assert 0.55 <= crowded["coverage_of_image"] <= 0.95
+    assert sparse["coverage_of_image"] < 0.05
+    assert 0 <= crowded["coverage_of_comb"] <= 1
+
+
+def test_pollen_frame_reads_as_pollen():
+    """frame-hive is a frame of stored pollen with a band of dark cells."""
+    res = analyze("frame-hive")["comb"]["resources"]
+    assert res["pollen"]["share"] == max(r["share"] for r in res.values())
+    assert res["pollen"]["share"] > 0.35
+    assert res["capped_brood"]["share"] < 0.25
+
+
+def test_brood_frame_is_not_read_as_food():
+    """brood-apis is capped brood with pale empty comb at the edges and no stores."""
+    comb = analyze("brood-apis")["comb"]
+    assert comb["food_share"] < 0.08
+    assert comb["resources"]["capped_honey"]["share"] < 0.03
+    assert comb["resources"]["capped_brood"]["share"] > 0.4
