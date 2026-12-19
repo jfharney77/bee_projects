@@ -10,7 +10,7 @@ const LABELS = {
   empty: "Empty cells",
 };
 const ORDER = ["capped_honey", "nectar", "pollen", "capped_brood", "open_brood", "empty"];
-const SPLIT = { Food: "#e0a92a", Brood: "#96593a", Empty: "#8a8a85" };
+const SPLIT = { Food: "#e8a317", Brood: "#8f5233", Empty: "#77776f" };
 
 let current = null; // the analysis on screen
 let requestId = 0;  // ignore answers to requests the user has moved on from
@@ -22,8 +22,15 @@ const pct = (v) => {
 const num = (v) => v.toLocaleString();
 
 function setStatus(text) {
-  $("status").hidden = !text;
-  $("status").textContent = text || "";
+  const status = $("status");
+  status.hidden = !text;
+  status.replaceChildren();
+  if (!text) return;
+  const spinner = document.createElement("span");
+  spinner.className = "spinner";
+  const label = document.createElement("span");
+  label.textContent = text;
+  status.append(spinner, label);
 }
 
 function showError(text) {
@@ -85,7 +92,7 @@ function drawBoxes() {
     const bg = document.createElementNS(SVG, "rect");
     bg.setAttribute("x", x1 - stroke * 1.75);
     bg.setAttribute("y", ty - size);
-    bg.setAttribute("width", size * 3.6);
+    bg.setAttribute("width", size * 3.9);
     bg.setAttribute("height", size * 1.35);
     bg.setAttribute("fill", "#e0245e");
     text.setAttribute("x", x1 + size * 0.25);
@@ -104,6 +111,7 @@ function render(result) {
   if (b.drones) row(dl, "Of those, drones", num(b.drones));
   if (b.clustered_estimate) row(dl, "Estimated in tight clusters", num(b.clustered_estimate));
   $("cover").textContent = pct(b.coverage_of_image);
+  $("cover-bar").style.width = Math.min(100, b.coverage_of_image * 100) + "%";
   const cover = $("cover-detail");
   cover.replaceChildren();
   row(cover, "Of the whole photo", pct(b.coverage_of_image));
@@ -111,6 +119,7 @@ function render(result) {
 
   const q = result.queen;
   $("queen-state").textContent = q.present ? "Found" : "Not found";
+  $("queen-state").className = "big badge " + (q.present ? "found" : "missing");
   $("queen-note").textContent = q.present
     ? `Marked on the photo. Detector agreement ${Math.round(q.confidence * 100)}%.`
     : "No queen was seen in this photo. She may be hidden, on the other side, or missed by the detector.";
@@ -127,6 +136,8 @@ function render(result) {
     const seg = document.createElement("span");
     seg.style.width = share * 100 + "%";
     seg.style.background = SPLIT[name];
+    seg.className = name.toLowerCase();
+    if (hasComb && share >= 0.12) seg.textContent = pct(share);
     split.append(seg);
     row(legend, name, hasComb ? pct(share) : "–");
     legend.lastChild.previousSibling.prepend(swatch(SPLIT[name]));
@@ -141,6 +152,13 @@ function render(result) {
     const tr = document.createElement("tr");
     const name = document.createElement("td");
     name.append(swatch(result.colours[key]), LABELS[key]);
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const fill = document.createElement("span");
+    fill.style.width = (hasComb ? r.share * 100 : 0) + "%";
+    fill.style.background = result.colours[key];
+    bar.append(fill);
+    name.append(bar);
     const share = document.createElement("td");
     share.textContent = hasComb ? pct(r.share) : "–";
     const cells = document.createElement("td");
@@ -169,6 +187,7 @@ function clearResults() {
   $("boxes").replaceChildren();
   $("overlay").hidden = true;
   $("overlay").removeAttribute("src");
+  $("cover-bar").style.width = "0";
 }
 
 async function readError(res) {
@@ -283,7 +302,9 @@ async function init() {
       img.src = s.thumb;
       img.alt = s.title;
       img.loading = "lazy";
-      b.append(img);
+      const cap = document.createElement("span");
+      cap.textContent = s.title;
+      b.append(img, cap);
       b.addEventListener("click", () => showSample(s));
       thumbs.append(b);
     }
